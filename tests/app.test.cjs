@@ -1,0 +1,25 @@
+'use strict';
+const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
+const source=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
+const nodes={};
+function node(selector){return nodes[selector]||=( {innerHTML:'',textContent:'',style:{},hidden:false,dataset:{},open:false,close(){this.open=false},showModal(){this.open=true},replaceChildren(){this.innerHTML=''},addEventListener(){}})}
+let api,server,writes=0,online=true;
+const copy=x=>JSON.parse(JSON.stringify(x));
+const ctx=vm.createContext({document:{querySelector:node,documentElement:{dataset:{}},addEventListener(){}},navigator:{},window:{scrollTo(){}},CloudSync:{start(x){api=x;server=x.blank();x.onState(copy(server))},canWrite:()=>online,save(s){if(!online)return false;assert(api.validate(s));server=copy(s);writes++;return true},snapshot:()=>copy(server),revision:()=>1},confirm:()=>true,console,FormData:class{constructor(data){this.data=data}get(k){return this.data[k]??null}has(k){return k in this.data}getAll(k){return this.data[k]||[]}},setTimeout:()=>0,clearTimeout(){}});
+vm.runInContext(source+'\nthis.app={act,modal,blank,validateImport,read:()=>state};',ctx);
+const {act,modal,read}=ctx.app;
+act('tab:tasks');assert.equal(writes,0);
+act('new-task');
+node('#form').onsubmit({preventDefault(){},target:{title:'Пробная задача',cat:'home',due:'2027-01-01',duration:'30',actual:'30'}});
+assert.equal(writes,1);assert.equal(read().tasks[0].title,'Пробная задача');
+const id=read().tasks[0].id;act('toggle-task:'+id);assert.equal(read().tasks[0].done,true);assert.equal(writes,2);
+act('edit-task:'+id);
+server.tasks[0].title='Изменено на другом устройстве';api.onState(copy(server));
+node('#form').onsubmit({preventDefault(){},target:{title:'Старая версия',cat:'home',due:'2027-01-01',duration:'30',actual:'30'}});
+assert.equal(read().tasks[0].title,'Изменено на другом устройстве');assert.equal(writes,2);
+act('edit-task:'+id);node('#delete').onclick();assert.equal(read().tasks.length,0);assert.equal(writes,3);
+act('load-demo');assert(read().demo);assert.equal(writes,4);
+act('clear-demo');assert(!read().demo);assert.equal(read().events.length,0);assert.equal(writes,5);
+online=false;act('theme');assert.equal(writes,5);
+api.onLock();assert.equal(read().tasks.length,0);
+console.log('OK: app task form, toggle, remote edit conflict, delete, demo load/remove, offline action refusal, lock.');
