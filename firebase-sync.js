@@ -12,10 +12,8 @@ const firebaseConfig = {
   appId: "1:420434863342:web:03c1ce2faaa8663f84bfff"
 };
 
-// Одна техническая учётная запись Firebase Auth для всех устройств.
 // PIN вводится пользователем; он не хранится в исходниках.
-// В Firebase Console пароль этой записи: префикс LB-PIN- и выбранные 4 цифры.
-const PIN_ACCOUNT_EMAIL = 'lifebalance@apprentice-planner.firebaseapp.com';
+// Учётные записи профилей задаются в profiles.js.
 function pinCredential(pin) {
   if (!/^\d{4}$/.test(pin)) throw new Error('Нужно ввести 4 цифры');
   return 'LB-PIN-' + pin;
@@ -23,7 +21,7 @@ function pinCredential(pin) {
 
 const CloudCodec = (() => {
   const collections = ['events', 'tasks', 'subjects', 'exams'];
-  const settings = ['demo', 'theme', 'sleep', 'buffer'];
+  const settings = ['demo', 'theme', 'sleep', 'buffer', 'profileName', 'avatar', 'showEge'];
   const clone = x => JSON.parse(JSON.stringify(x));
   const idKey = /^[a-zA-Z0-9_-]{1,100}$/;
   const markKey = /^[a-zA-Z0-9_-]{1,100}@\d{4}-\d{2}-\d{2}$/;
@@ -41,6 +39,7 @@ const CloudCodec = (() => {
       if (!markKey.test(k)) throw Error('Некорректная отметка');
       return [k, clone(v)];
     }));
+    out.customCategories = clone(s.customCategories || {});
     for (const key of settings) out[key] = s[key];
     return out;
   }
@@ -58,6 +57,7 @@ const CloudCodec = (() => {
       });
     }
     s.marks = obj.marks || {};
+    s.customCategories = obj.customCategories || {};
     if (Object.keys(s.marks).some(k=>!markKey.test(k))) throw Error('Некорректная отметка');
     for (const key of settings) if (Object.hasOwn(obj,key)) s[key] = obj[key];
     return s;
@@ -70,7 +70,7 @@ const CloudCodec = (() => {
   function patch(before, after) {
     const a = pack(before), b = pack(after), updates = {};
     // Отдельные сущности и поля настроек, а не перезапись состояния целиком.
-    for (const key of [...collections,'marks']) {
+    for (const key of [...collections,'marks','customCategories']) {
       for (const id of new Set([...Object.keys(a[key]), ...Object.keys(b[key])])) {
         if (stable(a[key][id]) !== stable(b[key][id])) updates[key+'/'+id] = b[key][id] ?? null;
       }
@@ -82,9 +82,14 @@ const CloudCodec = (() => {
 })();
 
 const CloudSync = (() => {
-  let auth,db,ref,listener,connRef,connListener,uid,baseline,opts,connected=false,ready=false,pending=0,epoch=0,failed=false,writeFailed=false;
+  let auth,db,ref,listener,connRef,connListener,uid,baseline,opts,selectedProfile=LOGIN_PROFILES[0]?.id,currentProfile=null,connected=false,ready=false,pending=0,epoch=0,failed=false,writeFailed=false;
   const el=id=>document.getElementById(id);
   const report=msg=>{el('loginMessage').textContent=msg;};
+  const htmlEsc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function renderProfiles(){
+    el('profilePicker').innerHTML=LOGIN_PROFILES.map(p=>'<label class="profile-choice"><input type="radio" name="profile" value="'+htmlEsc(p.id)+'" '+(p.id===selectedProfile?'checked':'')+' aria-label="'+htmlEsc(p.label)+'"><span class="profile-option"><span class="profile-emoji">'+htmlEsc(p.avatar)+'</span>'+htmlEsc(p.label)+'</span></label>').join('');
+  }
+  function profile(){return currentProfile?{id:currentProfile.id,label:currentProfile.label,avatar:currentProfile.avatar}:null;}
   function status() {
     const node=el('syncStatus');
     if (!node) return;
@@ -104,6 +109,7 @@ const CloudSync = (() => {
     el('loginButton').disabled=false;
     el('gateSignOut').hidden=true;
     el('loginPassword').value='';
+    renderProfiles();
     report(message);
     opts.onLock();
   }
@@ -118,9 +124,14 @@ const CloudSync = (() => {
   }
   async function start(options) {
     opts=options;
+    renderProfiles();
+    el('profilePicker').addEventListener('change',ev=>{if(ev.target.name==='profile'&&LOGIN_PROFILES.some(p=>p.id===ev.target.value)){selectedProfile=ev.target.value;el('loginPassword').value='';report('');}});
     el('appShell').hidden=true;
     el('loginForm').hidden=true;
     report('Подключение к Firebase…');
+    if(!LOGIN_PROFILES.length||new Set(LOGIN_PROFILES.map(p=>p.id)).size!==LOGIN_PROFILES.length||new Set(LOGIN_PROFILES.map(p=>String(p.email).toLowerCase())).size!==LOGIN_PROFILES.length||LOGIN_PROFILES.some(p=>!p.id||!p.label||!p.email)){
+      report('Проверьте profiles.js: профили должны иметь уникальные ID и email.');return;
+    }
     if(typeof firebase==='undefined'){
       report('Не загрузился Firebase SDK. Проверьте интернет и доступ к gstatic.com, затем обновите страницу.');
       return;
@@ -134,7 +145,9 @@ const CloudSync = (() => {
       ev.preventDefault();el('loginButton').disabled=true;report('Проверка данных…');
       const pin=el('loginPassword').value;
       if(!/^\d{4}$/.test(pin)){report('Введите ровно четыре цифры.');el('loginButton').disabled=false;return;}
-      try {await auth.signInWithEmailAndPassword(PIN_ACCOUNT_EMAIL,pinCredential(pin));}
+      const chosen=LOGIN_PROFILES.find(p=>p.id===selectedProfile);
+      if(!chosen){report('Выберите профиль.');el('loginButton').disabled=false;return;}
+      try {await auth.signInWithEmailAndPassword(chosen.email,pinCredential(pin));}
       catch(error) {report(messageFor(error));el('loginButton').disabled=false;}
       finally {el('loginPassword').value='';}
     });
@@ -144,8 +157,11 @@ const CloudSync = (() => {
     };
     window.addEventListener('beforeunload',ev=>{if(pending){ev.preventDefault();ev.returnValue='';}});
     auth.onAuthStateChanged(user=>{
-      detach();uid=user?.uid||null;
+      detach();uid=user?.uid||null;currentProfile=null;
       if(!uid){lock();return;}
+      currentProfile=LOGIN_PROFILES.find(p=>p.email.toLowerCase()===String(user.email||'').toLowerCase())||null;
+      if(!currentProfile){uid=null;lock('Эта учётная запись не привязана к профилю. Проверьте profiles.js.');auth.signOut().catch(()=>{});return;}
+      selectedProfile=currentProfile.id;
       opts.onLock();el('appShell').hidden=true;el('loginGate').hidden=false;el('loginForm').hidden=true;el('gateSignOut').hidden=false;
       report('Вход выполнен. Загружаем ваш план…');
       const token=epoch;
@@ -194,5 +210,5 @@ const CloudSync = (() => {
     return true;
   }
   function snapshot(){return baseline?CloudCodec.clone(baseline):null;}
-  return {start,save,canWrite,snapshot,revision};
+  return {start,save,canWrite,snapshot,revision,profile};
 })();
