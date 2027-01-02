@@ -1,7 +1,7 @@
 const LOGIN_PROFILES = [
   {
     id: 'student',
-    label: 'Ученик (Дмитрий Романович)',
+    label: 'Ученик Дмитрий Романович',
     avatar: '🎓',
     email: 'lifebalance@apprentice-planner.firebaseapp.com',
   },
